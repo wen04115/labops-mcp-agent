@@ -20,6 +20,26 @@ const TOOL_LABELS = {
   reschedule_booking: '预约改期',
 }
 
+const TOOL_SERVERS = {
+  list_equipment: '设备目录',
+  get_equipment: '设备目录',
+  get_user: '安全资质',
+  check_eligibility: '安全资质',
+  list_available_slots: '预约服务',
+  list_user_bookings: '预约服务',
+  create_booking: '预约服务',
+  cancel_booking: '预约服务',
+  reschedule_booking: '预约服务',
+}
+
+const SERVER_CLASSES = {
+  设备目录: 'server-catalog',
+  安全资质: 'server-safety',
+  预约服务: 'server-booking',
+}
+
+const SERVER_NAMES = ['设备目录', '安全资质', '预约服务']
+
 const SAMPLE_PROMPTS = [
   '帮我查一下明天荧光显微镜有哪些空闲时段。',
   '帮我预约明天 12:00 的荧光显微镜，2 小时，用途是预实验。',
@@ -29,6 +49,14 @@ const SAMPLE_PROMPTS = [
 
 function toolLabel(name) {
   return TOOL_LABELS[name] ?? name
+}
+
+function serverInfo(name) {
+  const label = TOOL_SERVERS[name] ?? '未知服务'
+  return {
+    label,
+    className: SERVER_CLASSES[label] ?? 'server-unknown',
+  }
 }
 
 function prettyJson(value) {
@@ -141,11 +169,15 @@ function TraceItem({ item }) {
       </div>
     )
   }
+  const server = serverInfo(item.name)
   if (item.kind === 'call') {
     return (
       <div className="trace-item trace-call">
         <div className="trace-head">
-          <span className="trace-kicker">调用工具</span>
+          <div className="trace-head-left">
+            <span className="trace-kicker">调用工具</span>
+            <span className={`server-tag ${server.className}`}>{server.label}</span>
+          </div>
           <span className="trace-title">{toolLabel(item.name)}</span>
         </div>
         <pre className="trace-code">{prettyJson(item.args)}</pre>
@@ -157,7 +189,10 @@ function TraceItem({ item }) {
   return (
     <div className={`trace-item trace-result ${isError ? 'trace-error' : ''}`}>
       <div className="trace-head">
-        <span className="trace-kicker">{isError ? '调用失败' : '工具返回'}</span>
+        <div className="trace-head-left">
+          <span className="trace-kicker">{isError ? '调用失败' : '工具返回'}</span>
+          <span className={`server-tag ${server.className}`}>{server.label}</span>
+        </div>
         <span className="trace-title">{toolLabel(item.name)}</span>
       </div>
       {summary && <p className="trace-summary">{summary}</p>}
@@ -208,15 +243,21 @@ function ApprovalCard({ approval, disabled, onDecision }) {
       </div>
       {approval.message && <p className="approval-message">{approval.message}</p>}
       <div className="approval-actions-list">
-        {approval.tool_calls?.map((call, index) => (
-          <div className="approval-action" key={`${call.name}-${index}`}>
-            <div className="approval-action-head">
-              <span>{toolLabel(call.name)}</span>
-              <span className="approval-action-name">{call.name}</span>
+        {approval.tool_calls?.map((call, index) => {
+          const server = serverInfo(call.name)
+          return (
+            <div className="approval-action" key={`${call.name}-${index}`}>
+              <div className="approval-action-head">
+                <span className="tool-name-group">
+                  <span>{toolLabel(call.name)}</span>
+                  <span className={`server-tag ${server.className}`}>{server.label}</span>
+                </span>
+                <span className="approval-action-name">{call.name}</span>
+              </div>
+              <pre>{prettyJson(call.args)}</pre>
             </div>
-            <pre>{prettyJson(call.args)}</pre>
-          </div>
-        ))}
+          )
+        })}
       </div>
       <p className="approval-warning">批准后会写入实验室预约数据；拒绝不会执行任何写操作。</p>
       <div className="approval-buttons">
@@ -532,9 +573,9 @@ export default function LabOpsApp() {
             )}
           </div>
           <div className="trace-foot">
-            <div><span className="mcp-dot" />设备目录</div>
-            <div><span className="mcp-dot" />安全资质</div>
-            <div><span className="mcp-dot" />预约服务</div>
+            {SERVER_NAMES.map((name) => (
+              <div key={name}><span className={`mcp-dot ${SERVER_CLASSES[name]}`} />{name}</div>
+            ))}
             <span className="thread-meta">
               {threadId ? `会话 ${threadId.slice(0, 8)}` : '新会话'}
             </span>

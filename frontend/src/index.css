@@ -637,6 +637,56 @@ textarea:focus-visible {
   gap: 10px;
 }
 
+.trace-head-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tool-name-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.server-tag {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #dbe3ef;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.server-tag.server-catalog {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.server-tag.server-safety {
+  border-color: #ddd6fe;
+  background: #f5f3ff;
+  color: #6d28d9;
+}
+
+.server-tag.server-booking {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.server-tag.server-unknown {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  color: #64748b;
+}
+
 .trace-kicker {
   color: #8b99ad;
   font-size: 10px;
@@ -714,6 +764,18 @@ textarea:focus-visible {
   margin-right: 5px;
   border-radius: 50%;
   background: #16a34a;
+}
+
+.mcp-dot.server-catalog {
+  background: #2563eb;
+}
+
+.mcp-dot.server-safety {
+  background: #7c3aed;
+}
+
+.mcp-dot.server-booking {
+  background: #059669;
 }
 
 .thread-meta {
