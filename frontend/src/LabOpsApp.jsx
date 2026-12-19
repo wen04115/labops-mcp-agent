@@ -39,6 +39,56 @@ function prettyJson(value) {
   }
 }
 
+function summarizeResult(name, content) {
+  let data
+  try {
+    data = JSON.parse(content)
+  } catch {
+    return ''
+  }
+  if (!data || typeof data !== 'object') {
+    return ''
+  }
+  if (data.ok === false) {
+    return data.error || '工具执行失败'
+  }
+  if (name === 'list_equipment') {
+    const items = data.items || []
+    const names = items.map((item) => item.name).join('、')
+    return `设备数量：${data.count ?? items.length}${names ? `；${names}` : ''}`
+  }
+  if (name === 'get_equipment' && data.equipment) {
+    const item = data.equipment
+    return `${item.name} · ${item.location} · 需 ${item.required_cert} 资质 · ${item.status}`
+  }
+  if (name === 'get_user' && data.user) {
+    const certs = (data.certifications || []).join('、') || '无'
+    return `${data.user.name} · ${data.user.role} · 资质：${certs}`
+  }
+  if (name === 'check_eligibility') {
+    if (data.eligible) {
+      return `符合资质：${data.required_cert || '已具备'}`
+    }
+    const missing = (data.missing_certifications || []).join('、') || '未知'
+    return `缺少资质：${missing}`
+  }
+  if (name === 'list_available_slots') {
+    const slots = data.slots || []
+    const available = slots.filter((slot) => slot.available).map((slot) => `${slot.start}-${slot.end}`)
+    const occupied = slots.filter((slot) => !slot.available).map((slot) => `${slot.start}-${slot.end}`)
+    return `${data.date} 空闲：${available.join('、') || '无'}；已占用：${occupied.join('、') || '无'}`
+  }
+  if (name === 'list_user_bookings') {
+    const items = data.items || []
+    return `预约数量：${items.length}；${items.map((item) => `${item.booking_date} ${item.start_time}-${item.end_time} ${item.equipment_name}（${item.status}）`).join('；')}`
+  }
+  if (data.booking) {
+    const item = data.booking
+    return `${item.id} · ${item.equipment_name} · ${item.booking_date} ${item.start_time}-${item.end_time} · ${item.status}`
+  }
+  return ''
+}
+
 function buildTrace(messages) {
   const items = []
   messages.forEach((message) => {
@@ -95,7 +145,7 @@ function TraceItem({ item }) {
     return (
       <div className="trace-item trace-call">
         <div className="trace-head">
-          <span className="trace-kicker">Tool</span>
+          <span className="trace-kicker">调用工具</span>
           <span className="trace-title">{toolLabel(item.name)}</span>
         </div>
         <pre className="trace-code">{prettyJson(item.args)}</pre>
@@ -103,13 +153,18 @@ function TraceItem({ item }) {
     )
   }
   const isError = item.status === 'error'
+  const summary = summarizeResult(item.name, item.content)
   return (
     <div className={`trace-item trace-result ${isError ? 'trace-error' : ''}`}>
       <div className="trace-head">
-        <span className="trace-kicker">{isError ? 'Error' : 'Result'}</span>
+        <span className="trace-kicker">{isError ? '调用失败' : '工具返回'}</span>
         <span className="trace-title">{toolLabel(item.name)}</span>
       </div>
-      <pre className="trace-code">{item.content}</pre>
+      {summary && <p className="trace-summary">{summary}</p>}
+      <details className="trace-details">
+        <summary>查看原始返回</summary>
+        <pre className="trace-code">{item.content}</pre>
+      </details>
     </div>
   )
 }

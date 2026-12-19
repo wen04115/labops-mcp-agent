@@ -659,6 +659,28 @@ textarea:focus-visible {
   white-space: pre-wrap;
 }
 
+.trace-summary {
+  margin: 8px 0 0;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.trace-details {
+  margin-top: 8px;
+}
+
+.trace-details summary {
+  cursor: pointer;
+  color: #7a879a;
+  font-size: 11px;
+  user-select: none;
+}
+
+.trace-details summary:hover {
+  color: #1d4ed8;
+}
+
 .trace-code {
   max-height: 165px;
   margin: 8px 0 0;
