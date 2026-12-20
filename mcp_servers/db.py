@@ -8,6 +8,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+from app.security import hash_password
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = ROOT / "data" / "labops.sqlite"
 SLOT_STARTS = ("08:00", "10:00", "12:00", "14:00", "16:00", "18:00")
@@ -32,9 +34,12 @@ def init_schema(connection: sqlite3.Connection) -> None:
         """
         CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
+            username TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
             name TEXT NOT NULL,
             role TEXT NOT NULL DEFAULT '研发工程师',
-            department TEXT NOT NULL DEFAULT '研发中心'
+            department TEXT NOT NULL DEFAULT '研发中心',
+            is_active INTEGER NOT NULL DEFAULT 1
         );
 
         CREATE TABLE IF NOT EXISTS equipment (
@@ -70,7 +75,24 @@ def init_schema(connection: sqlite3.Connection) -> None:
         );
         """
     )
+    _ensure_user_columns(connection)
     connection.commit()
+
+
+def _ensure_user_columns(connection: sqlite3.Connection) -> None:
+    """Add columns introduced by JWT auth to an existing SQLite users table."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
+    if "username" not in columns:
+        connection.execute("ALTER TABLE users ADD COLUMN username TEXT")
+    if "password_hash" not in columns:
+        connection.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
+    if "is_active" not in columns:
+        connection.execute(
+            "ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1"
+        )
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)"
+    )
 
 
 def _slot_end(start_time: str) -> str:
@@ -90,11 +112,11 @@ def reset_demo(connection: sqlite3.Connection, today: date | None = None) -> Non
         connection.execute(f"DELETE FROM {table}")
 
     connection.executemany(
-        "INSERT INTO users(id, name, role, department) VALUES (?, ?, ?, ?)",
+        "INSERT INTO users(id, username, password_hash,name,role, department) VALUES (?, ?, ?, ?, ?, ?)",
         [
-            ("u1", "林晓", "研发工程师", "材料研发部"),
-            ("u2", "陈默", "高级实验员", "实验室运营部"),
-            ("u3", "周宁", "EHS 安全管理员", "安全与合规部"),
+            ("u1", "linxiao", hash_password("LabOps@2026"), "林晓", "研发工程师", "材料研发部"),
+            ("u2", "chenmo", hash_password("LabOps@2026"), "陈默", "高级实验员", "实验室运营部"),
+            ("u3", "zhouning", hash_password("LabOps@2026"), "周宁", "EHS 安全管理员", "安全与合规部"),
         ],
     )
     connection.executemany(
