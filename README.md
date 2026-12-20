@@ -40,6 +40,11 @@
 
 ## 架构
 
+![LabOps 架构图](docs/architecture.png)
+
+<details>
+<summary>图片加载失败时展开 Mermaid 备用图</summary>
+
 ```mermaid
 flowchart TD
     U[浏览器 React 页面] -->|Bearer JWT / SSE| A[FastAPI]
@@ -60,6 +65,8 @@ flowchart TD
     AU --> DB
     G --> C[(SQLite checkpointer)]
 ```
+
+</details>
 
 ### 图结构
 
