@@ -1,4 +1,40 @@
 const API_BASE = import.meta.env?.VITE_API_BASE ?? ''
+const TOKEN_KEY = 'labops_access_token'
+
+export function getStoredToken() {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function storeToken(token) {
+  try {
+    if (token) {
+      sessionStorage.setItem(TOKEN_KEY, token)
+    } else {
+      sessionStorage.removeItem(TOKEN_KEY)
+    }
+  } catch {
+    // ignore storage failures; login still works in memory.
+  }
+}
+
+async function errorFromResponse(response) {
+  let detail = `HTTP ${response.status}`
+  try {
+    const body = await response.json()
+    if (body?.detail) {
+      detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)
+    }
+  } catch {
+    // keep HTTP status text
+  }
+  const error = new Error(detail)
+  error.status = response.status
+  return error
+}
 
 export function parseSseBlock(raw) {
   const eventName = 'message'
@@ -32,33 +68,44 @@ export function parseSseBlock(raw) {
   return { event, data }
 }
 
-export async function fetchUsers(signal) {
-  const response = await fetch(`${API_BASE}/api/users`, { signal })
+export async function loginUser(username, password, signal) {
+  const response = await fetch(`${API_BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+    signal,
+  })
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`)
+    throw await errorFromResponse(response)
   }
   return response.json()
 }
 
-export async function streamChat(path, payload, onEvent, signal) {
+export async function fetchCurrentUser(token, signal) {
+  const response = await fetch(`${API_BASE}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  })
+  if (!response.ok) {
+    throw await errorFromResponse(response)
+  }
+  return response.json()
+}
+
+export async function streamChat(path, payload, onEvent, { token, signal } = {}) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
   const response = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
     signal,
   })
 
   if (!response.ok) {
-    let detail = `HTTP ${response.status}`
-    try {
-      const body = await response.json()
-      if (body?.detail) {
-        detail = body.detail
-      }
-    } catch {
-      // Keep the HTTP status message.
-    }
-    throw new Error(detail)
+    throw await errorFromResponse(response)
   }
 
   if (!response.body) {

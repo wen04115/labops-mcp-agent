@@ -294,10 +294,23 @@ def get_equipment(connection: sqlite3.Connection, equipment_id: str) -> dict:
 
 
 def get_user(connection: sqlite3.Connection, user_id: str) -> dict:
-    row = connection.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    row = connection.execute(
+        "SELECT id, username, name, role, department, is_active "
+        "FROM users WHERE id = ?",
+        (user_id,),
+    ).fetchone()
     if row is None:
         return {"ok": False, "error": "用户不存在", "code": "user_not_found"}
     return {"ok": True, "user": dict(row)}
+
+
+def get_user_by_username(
+    connection: sqlite3.Connection, username: str
+) -> sqlite3.Row | None:
+    """Return the auth record for login; never expose password_hash to API clients."""
+    return connection.execute(
+        "SELECT * FROM users WHERE username = ?", (username,)
+    ).fetchone()
 
 
 def check_eligibility(

@@ -4,14 +4,13 @@ import json
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
-from app.config import DEFAULT_USER_ID
-from mcp_servers import db
+from app.auth import get_current_user
 
 router = APIRouter(prefix="/api")
 
@@ -19,7 +18,6 @@ router = APIRouter(prefix="/api")
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     thread_id: str | None = Field(default=None, min_length=1, max_length=64)
-    user_id: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class ResumeRequest(BaseModel):
@@ -122,21 +120,15 @@ async def health() -> dict:
     return {"status": "ok"}
 
 
-@router.get("/users")
-async def demo_users() -> dict:
-    with db.connect() as connection:
-        db.ensure_demo(connection)
-        rows = connection.execute(
-            "SELECT id, name, role, department FROM users ORDER BY id"
-        ).fetchall()
-    return {"users": [dict(row) for row in rows]}
-
-
 @router.post("/chat")
-async def chat(payload: ChatRequest, request: Request) -> dict:
+async def chat(
+    payload: ChatRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+) -> dict:
     graph = request.app.state.graph
     thread_id = payload.thread_id or uuid4().hex
-    user_id = payload.user_id or DEFAULT_USER_ID
+    user_id = current_user["id"]
     config = {"configurable": {"thread_id": thread_id}}
 
     state = await graph.aget_state(config)
@@ -147,7 +139,7 @@ async def chat(payload: ChatRequest, request: Request) -> dict:
         )
     existing_user = (state.values or {}).get("user_id")
     if existing_user and existing_user != user_id:
-        raise HTTPException(status_code=400, detail="会话所属用户不一致")
+        raise HTTPException(status_code=403, detail="无权访问该会话")
 
     try:
         await graph.ainvoke(
@@ -170,10 +162,14 @@ async def resume(
     thread_id: str,
     payload: ResumeRequest,
     request: Request,
+    current_user: dict = Depends(get_current_user),
 ) -> dict:
     graph = request.app.state.graph
     config = {"configurable": {"thread_id": thread_id}}
     state = await graph.aget_state(config)
+    existing_user = (state.values or {}).get("user_id")
+    if existing_user and existing_user != current_user["id"]:
+        raise HTTPException(status_code=403, detail="无权访问该会话")
     if not getattr(state, "interrupts", ()):
         raise HTTPException(status_code=409, detail="当前会话没有待审批操作")
 
@@ -194,10 +190,14 @@ STREAM_HEADERS = {
 
 
 @router.post("/chat/stream")
-async def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
+async def chat_stream(
+    payload: ChatRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+) -> StreamingResponse:
     graph = request.app.state.graph
     thread_id = payload.thread_id or uuid4().hex
-    user_id = payload.user_id or DEFAULT_USER_ID
+    user_id = current_user["id"]
     config = {"configurable": {"thread_id": thread_id}}
 
     state = await graph.aget_state(config)
@@ -208,7 +208,7 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
         )
     existing_user = (state.values or {}).get("user_id")
     if existing_user and existing_user != user_id:
-        raise HTTPException(status_code=400, detail="会话所属用户不一致")
+        raise HTTPException(status_code=403, detail="无权访问该会话")
 
     graph_input = {
         "messages": [HumanMessage(content=payload.message)],
@@ -226,10 +226,14 @@ async def resume_stream(
     thread_id: str,
     payload: ResumeRequest,
     request: Request,
+    current_user: dict = Depends(get_current_user),
 ) -> StreamingResponse:
     graph = request.app.state.graph
     config = {"configurable": {"thread_id": thread_id}}
     state = await graph.aget_state(config)
+    existing_user = (state.values or {}).get("user_id")
+    if existing_user and existing_user != current_user["id"]:
+        raise HTTPException(status_code=403, detail="无权访问该会话")
     if not getattr(state, "interrupts", ()):
         raise HTTPException(status_code=409, detail="当前会话没有待审批操作")
 

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 import aiosqlite
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+from app.auth import router as auth_router
 from app.config import ROOT
 from app.graph import build_labops_graph, create_chat_model
 from app.mcp_client import load_mcp_tools
@@ -19,7 +20,7 @@ CHECKPOINT_DB = ROOT / "data" / "checkpoints.sqlite"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     CHECKPOINT_DB.parent.mkdir(parents=True, exist_ok=True)
-    with db.connect() as connection:
+    with closing(db.connect()) as connection:
         db.ensure_demo(connection)
 
     mcp_client, tools = await load_mcp_tools()
@@ -54,4 +55,5 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(auth_router)
 app.include_router(router)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,7 +17,7 @@ def main() -> None:
     parser.add_argument("--reset", action="store_true", help="Delete existing demo rows and reseed")
     args = parser.parse_args()
 
-    with db.connect() as connection:
+    with closing(db.connect()) as connection:
         db.init_schema(connection)
         if args.reset or connection.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
             db.reset_demo(connection)

@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { fetchUsers, streamChat } from './api.js'
+import {
+  fetchCurrentUser,
+  getStoredToken,
+  loginUser,
+  storeToken,
+  streamChat,
+} from './api.js'
 
-const FALLBACK_USERS = [
-  { id: 'u1', name: '林晓', role: '研发工程师', department: '材料研发部' },
-  { id: 'u2', name: '陈默', role: '高级实验员', department: '实验室运营部' },
-  { id: 'u3', name: '周宁', role: 'EHS 安全管理员', department: '安全与合规部' },
+const DEMO_ACCOUNTS = [
+  { username: 'linxiao', name: '林晓', role: '研发工程师', department: '材料研发部' },
+  { username: 'chenmo', name: '陈默', role: '高级实验员', department: '实验室运营部' },
+  { username: 'zhouning', name: '周宁', role: 'EHS 安全管理员', department: '安全与合规部' },
 ]
 
 const TOOL_LABELS = {
@@ -46,6 +52,8 @@ const SAMPLE_PROMPTS = [
   '我想预约高速离心机，但不确定有没有资质。',
   '帮我看看我的预约记录。',
 ]
+
+const DEMO_PASSWORD = 'LabOps@2026'
 
 function toolLabel(name) {
   return TOOL_LABELS[name] ?? name
@@ -282,9 +290,115 @@ function ApprovalCard({ approval, disabled, onDecision }) {
   )
 }
 
+function LoginView({ onLogin, externalError }) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event) {
+    event.preventDefault()
+    if (busy || !username.trim() || !password) {
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const data = await loginUser(username.trim(), password)
+      onLogin(data)
+    } catch (loginFailure) {
+      setError(loginFailure.message || '登录失败，请检查用户名和密码')
+      setBusy(false)
+    }
+  }
+
+  function fillAccount(account) {
+    setUsername(account.username)
+    setPassword(DEMO_PASSWORD)
+    setError('')
+  }
+
+  return (
+    <div className="login-screen">
+      <section className="login-card">
+        <div className="login-brand">
+          <div className="brand-mark">L</div>
+          <div>
+            <div className="brand-name">LabOps</div>
+            <div className="brand-subtitle">企业研发实验室</div>
+          </div>
+        </div>
+        <div className="login-kicker">员工登录</div>
+        <h1 className="login-title">进入实验室助手</h1>
+        <p className="login-copy">
+          登录后以真实员工身份查询设备、预约设备并提交人工审批。
+        </p>
+        <form className="login-form" onSubmit={submit}>
+          <label className="field">
+            <span className="field-label">用户名</span>
+            <input
+              className="login-input"
+              value={username}
+              autoComplete="username"
+              placeholder="例如 linxiao"
+              disabled={busy}
+              onChange={(event) => setUsername(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">密码</span>
+            <input
+              className="login-input"
+              type="password"
+              value={password}
+              autoComplete="current-password"
+              placeholder="请输入密码"
+              disabled={busy}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </label>
+          {(error || externalError) && (
+            <div className="login-error">{error || externalError}</div>
+          )}
+          <button
+            type="submit"
+            className="button button-primary login-submit"
+            disabled={busy || !username.trim() || !password}
+          >
+            {busy ? '登录中…' : '登录'}
+          </button>
+        </form>
+
+        <div className="demo-accounts">
+          <div className="demo-accounts-title">演示账号 · 密码 {DEMO_PASSWORD}</div>
+          {DEMO_ACCOUNTS.map((account) => (
+            <button
+              type="button"
+              className="demo-account"
+              key={account.username}
+              disabled={busy}
+              onClick={() => fillAccount(account)}
+            >
+              <span className="demo-account-name">{account.name}</span>
+              <span className="demo-account-meta">
+                {account.role} · {account.department}
+              </span>
+              <span className="demo-account-user">{account.username}</span>
+            </button>
+          ))}
+        </div>
+        <p className="login-foot">
+          演示环境账号；生产环境应接入企业 SSO 或受控账号体系。
+        </p>
+      </section>
+    </div>
+  )
+}
+
 export default function LabOpsApp() {
-  const [users, setUsers] = useState(FALLBACK_USERS)
-  const [userId, setUserId] = useState('u1')
+  const [token, setToken] = useState(() => getStoredToken())
+  const [currentUser, setCurrentUser] = useState(null)
+  const [authChecking, setAuthChecking] = useState(Boolean(token))
   const [threadId, setThreadId] = useState(null)
   const [messages, setMessages] = useState([])
   const [trace, setTrace] = useState([])
@@ -294,7 +408,6 @@ export default function LabOpsApp() {
   const [error, setError] = useState('')
   const scrollRef = useRef(null)
 
-  const currentUser = users.find((user) => user.id === userId) ?? FALLBACK_USERS[0]
   const visibleMessages = messages.filter(
     (message) => message.role === 'user'
       || (message.role === 'assistant' && message.content?.trim()),
@@ -306,18 +419,26 @@ export default function LabOpsApp() {
       : '就绪'
 
   useEffect(() => {
+    if (!token) {
+      return undefined
+    }
     const controller = new AbortController()
-    fetchUsers(controller.signal)
+    fetchCurrentUser(token, controller.signal)
       .then((data) => {
-        if (data?.users?.length) {
-          setUsers(data.users)
-        }
+        setCurrentUser(data.user)
+        setAuthChecking(false)
       })
-      .catch(() => {
-        // Fallback demo users are enough when the API is still starting.
+      .catch((requestError) => {
+        if (requestError.name === 'AbortError') {
+          return
+        }
+        storeToken('')
+        setToken('')
+        setCurrentUser(null)
+        setAuthChecking(false)
       })
     return () => controller.abort()
-  }, [])
+  }, [token])
 
   useEffect(() => {
     const node = scrollRef.current
@@ -366,8 +487,12 @@ export default function LabOpsApp() {
     setIsStreaming(true)
     setError('')
     try {
-      await streamChat(path, payload, applyEvent)
+      await streamChat(path, payload, applyEvent, { token })
     } catch (streamError) {
+      if (streamError.status === 401) {
+        expireSession()
+        return
+      }
       setError(streamError.message || '请求失败，请检查后端服务')
     } finally {
       setIsStreaming(false)
@@ -389,7 +514,6 @@ export default function LabOpsApp() {
     await runStream('/api/chat/stream', {
       message: content,
       thread_id: activeThread,
-      user_id: userId,
     })
   }
 
@@ -402,10 +526,7 @@ export default function LabOpsApp() {
     await runStream(`/api/chat/${threadId}/resume/stream`, { approved })
   }
 
-  function resetConversation() {
-    if (isStreaming || approval) {
-      return
-    }
+  function clearConversation() {
     setThreadId(null)
     setMessages([])
     setTrace([])
@@ -414,17 +535,56 @@ export default function LabOpsApp() {
     setError('')
   }
 
-  function selectUser(nextUserId) {
+  function resetConversation() {
     if (isStreaming || approval) {
       return
     }
-    setUserId(nextUserId)
-    resetConversation()
+    clearConversation()
+  }
+
+  function handleAuthenticated(data) {
+    storeToken(data.access_token)
+    setToken(data.access_token)
+    setCurrentUser(data.user)
+    setAuthChecking(false)
+    clearConversation()
+  }
+
+  function expireSession() {
+    storeToken('')
+    setToken('')
+    setCurrentUser(null)
+    setAuthChecking(false)
+    clearConversation()
+    setError('登录已过期，请重新登录')
+  }
+
+  function handleLogout() {
+    if (isStreaming || approval) {
+      return
+    }
+    storeToken('')
+    setToken('')
+    setCurrentUser(null)
+    setAuthChecking(false)
+    clearConversation()
   }
 
   function submit(event) {
     event.preventDefault()
     sendMessage()
+  }
+
+  if (authChecking) {
+    return (
+      <div className="auth-screen">
+        <div className="auth-loading">正在验证登录状态…</div>
+      </div>
+    )
+  }
+
+  if (!currentUser) {
+    return <LoginView onLogin={handleAuthenticated} externalError={error} />
   }
 
   return (
@@ -438,21 +598,14 @@ export default function LabOpsApp() {
           </div>
         </div>
         <div className="topbar-actions">
-          <div className="user-switcher">
-            <label htmlFor="demo-user">当前员工</label>
-            <select
-              id="demo-user"
-              value={userId}
-              disabled={isStreaming || Boolean(approval)}
-              onChange={(event) => selectUser(event.target.value)}
-            >
-              {users.map((user) => (
-                <option key={user.id} value={user.id}>
-                  {user.name} · {user.role}
-                </option>
-              ))}
-            </select>
-            <span className="user-meta">{currentUser?.department}</span>
+          <div className="current-user">
+            <span className="user-avatar">{currentUser.name?.slice(0, 1) || '?'}</span>
+            <div>
+              <div className="current-user-name">{currentUser.name}</div>
+              <div className="current-user-meta">
+                {currentUser.role} · {currentUser.department}
+              </div>
+            </div>
           </div>
           <button
             type="button"
@@ -461,6 +614,14 @@ export default function LabOpsApp() {
             onClick={resetConversation}
           >
             新对话
+          </button>
+          <button
+            type="button"
+            className="button button-ghost"
+            disabled={isStreaming || Boolean(approval)}
+            onClick={handleLogout}
+          >
+            退出登录
           </button>
         </div>
       </header>
@@ -548,7 +709,7 @@ export default function LabOpsApp() {
             </button>
           </form>
           <div className="composer-foot">
-            <span>演示环境会自动注入当前员工身份，模型不能伪造用户。</span>
+            <span>当前员工身份来自登录凭证，模型不能伪造用户。</span>
             <span>MCP + LangGraph · SSE</span>
           </div>
         </section>
