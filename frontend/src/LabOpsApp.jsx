@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import {
+  fetchAuditLogs,
   fetchCurrentUser,
   getStoredToken,
   loginUser,
@@ -54,6 +55,39 @@ const SAMPLE_PROMPTS = [
 ]
 
 const DEMO_PASSWORD = 'LabOps@2026'
+
+const AUDIT_ACTION_LABELS = {
+  'auth.login_succeeded': '登录成功',
+  'auth.login_failed': '登录失败',
+  'approval.requested': '请求人工审批',
+  'approval.approved': '批准写操作',
+  'approval.rejected': '拒绝写操作',
+  'booking.created': '新增预约',
+  'booking.cancelled': '取消预约',
+  'booking.rescheduled': '预约改期',
+}
+
+const AUDIT_RESOURCE_LABELS = {
+  approval: '审批',
+  booking: '预约',
+}
+
+function auditActionLabel(action) {
+  return AUDIT_ACTION_LABELS[action] ?? action
+}
+
+function auditTone(action) {
+  if (action === 'auth.login_failed' || action === 'approval.rejected') {
+    return 'audit-danger'
+  }
+  if (action === 'booking.created' || action === 'booking.cancelled' || action === 'booking.rescheduled') {
+    return 'audit-success'
+  }
+  if (action === 'approval.requested') {
+    return 'audit-warning'
+  }
+  return 'audit-info'
+}
 
 function toolLabel(name) {
   return TOOL_LABELS[name] ?? name
@@ -290,6 +324,53 @@ function ApprovalCard({ approval, disabled, onDecision }) {
   )
 }
 
+function AuditItem({ log }) {
+  const details = log.details && typeof log.details === 'object' ? log.details : null
+  const toolCalls = Array.isArray(details?.tool_calls) ? details.tool_calls : []
+  const actor = log.actor_name || log.actor_username || log.actor_user_id || '未知员工'
+  const shortResourceId = log.resource_id?.length > 18
+    ? `${log.resource_id.slice(0, 8)}…`
+    : log.resource_id
+  const resource = shortResourceId
+    ? `${AUDIT_RESOURCE_LABELS[log.resource_type] ?? log.resource_type ?? ''} ${shortResourceId}`
+    : ''
+  const failed = log.result === 'failure'
+
+  return (
+    <div className={`audit-item ${auditTone(log.action)}`}>
+      <div className="audit-head">
+        <span className="audit-action">{auditActionLabel(log.action)}</span>
+        <span className={`audit-result ${failed ? 'audit-result-failed' : ''}`}>
+          {failed ? '失败' : '成功'}
+        </span>
+      </div>
+      <div className="audit-meta">
+        <span>{actor}</span>
+        {resource && <span>· {resource}</span>}
+      </div>
+      <div className="audit-time">{log.created_at_display || log.created_at}</div>
+      {toolCalls.length > 0 && (
+        <div className="audit-tools">
+          {toolCalls.map((call, index) => (
+            <span className="tool-chip" key={`${call.name}-${index}`}>
+              {toolLabel(call.name)}
+            </span>
+          ))}
+        </div>
+      )}
+      {log.thread_id && (
+        <div className="audit-thread">会话 {log.thread_id.slice(0, 8)}</div>
+      )}
+      {details && (
+        <details className="trace-details">
+          <summary>查看详情</summary>
+          <pre className="trace-code">{prettyJson(details)}</pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
 function LoginView({ onLogin, externalError }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -406,6 +487,11 @@ export default function LabOpsApp() {
   const [isStreaming, setIsStreaming] = useState(false)
   const [input, setInput] = useState('')
   const [error, setError] = useState('')
+  const [asideTab, setAsideTab] = useState('trace')
+  const [auditLogs, setAuditLogs] = useState([])
+  const [auditLoading, setAuditLoading] = useState(false)
+  const [auditError, setAuditError] = useState('')
+  const [auditScope, setAuditScope] = useState('self')
   const scrollRef = useRef(null)
 
   const visibleMessages = messages.filter(
@@ -506,6 +592,7 @@ export default function LabOpsApp() {
     }
     const activeThread = threadId ?? crypto.randomUUID().replaceAll('-', '')
     setThreadId(activeThread)
+    setAsideTab('trace')
     setInput('')
     setTrace([])
     setApproval(null)
@@ -521,6 +608,7 @@ export default function LabOpsApp() {
     if (!approval || !threadId || isStreaming) {
       return
     }
+    setAsideTab('trace')
     setApproval(null)
     setTrace([])
     await runStream(`/api/chat/${threadId}/resume/stream`, { approved })
@@ -533,6 +621,38 @@ export default function LabOpsApp() {
     setApproval(null)
     setInput('')
     setError('')
+    setAsideTab('trace')
+    setAuditLogs([])
+    setAuditError('')
+    setAuditScope('self')
+  }
+
+  async function loadAudit() {
+    if (!token) {
+      return
+    }
+    setAuditLoading(true)
+    setAuditError('')
+    try {
+      const data = await fetchAuditLogs(token)
+      setAuditLogs(data.logs ?? [])
+      setAuditScope(data.scope ?? 'self')
+    } catch (auditFailure) {
+      if (auditFailure.status === 401) {
+        expireSession()
+        return
+      }
+      setAuditError(auditFailure.message || '审计日志加载失败')
+    } finally {
+      setAuditLoading(false)
+    }
+  }
+
+  function selectAside(nextTab) {
+    setAsideTab(nextTab)
+    if (nextTab === 'audit') {
+      loadAudit()
+    }
   }
 
   function resetConversation() {
@@ -717,30 +837,87 @@ export default function LabOpsApp() {
         <aside className="trace-panel">
           <div className="panel-heading trace-heading">
             <div>
-              <h2>执行轨迹</h2>
-              <p>Agent 与三个 MCP 服务的调用记录</p>
+              <h2>{asideTab === 'trace' ? '执行轨迹' : '审计日志'}</h2>
+              <p>
+                {asideTab === 'trace'
+                  ? 'Agent 与三个 MCP 服务的调用记录'
+                  : '登录、审批和写操作的持久化记录'}
+              </p>
             </div>
-            <span className="trace-count">{trace.length}</span>
-          </div>
-          <div className="trace-scroll">
-            {trace.length === 0 ? (
-              <div className="trace-empty">
-                发送消息后，这里会显示设备查询、资质检查、时段查询和写操作审批过程。
-              </div>
-            ) : (
-              trace.map((item, index) => (
-                <TraceItem key={`${item.kind}-${index}`} item={item} />
-              ))
-            )}
-          </div>
-          <div className="trace-foot">
-            {SERVER_NAMES.map((name) => (
-              <div key={name}><span className={`mcp-dot ${SERVER_CLASSES[name]}`} />{name}</div>
-            ))}
-            <span className="thread-meta">
-              {threadId ? `会话 ${threadId.slice(0, 8)}` : '新会话'}
+            <span className="trace-count">
+              {asideTab === 'trace' ? trace.length : auditLogs.length}
             </span>
           </div>
+          <div className="aside-tabs" role="tablist" aria-label="右侧记录面板">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={asideTab === 'trace'}
+              className={`aside-tab ${asideTab === 'trace' ? 'aside-tab-active' : ''}`}
+              onClick={() => selectAside('trace')}
+            >
+              执行轨迹
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={asideTab === 'audit'}
+              className={`aside-tab ${asideTab === 'audit' ? 'aside-tab-active' : ''}`}
+              onClick={() => selectAside('audit')}
+            >
+              审计日志
+            </button>
+          </div>
+
+          {asideTab === 'trace' ? (
+            <>
+              <div className="trace-scroll">
+                {trace.length === 0 ? (
+                  <div className="trace-empty">
+                    发送消息后，这里会显示设备查询、资质检查、时段查询和写操作审批过程。
+                  </div>
+                ) : (
+                  trace.map((item, index) => (
+                    <TraceItem key={`${item.kind}-${index}`} item={item} />
+                  ))
+                )}
+              </div>
+              <div className="trace-foot">
+                {SERVER_NAMES.map((name) => (
+                  <div key={name}><span className={`mcp-dot ${SERVER_CLASSES[name]}`} />{name}</div>
+                ))}
+                <span className="thread-meta">
+                  {threadId ? `会话 ${threadId.slice(0, 8)}` : '新会话'}
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="trace-scroll audit-scroll">
+                {auditError && <div className="error-banner">{auditError}</div>}
+                {auditLoading ? (
+                  <div className="audit-empty">正在加载审计日志…</div>
+                ) : auditLogs.length === 0 ? (
+                  <div className="audit-empty">
+                    暂无审计记录。登录、审批和预约操作会记录在这里。
+                  </div>
+                ) : (
+                  auditLogs.map((log) => <AuditItem key={log.id} log={log} />)
+                )}
+              </div>
+              <div className="trace-foot audit-foot">
+                <span>{auditScope === 'all' ? '范围：全部员工' : '范围：仅本人'}</span>
+                <button
+                  type="button"
+                  className="button button-ghost audit-refresh"
+                  disabled={auditLoading}
+                  onClick={loadAudit}
+                >
+                  {auditLoading ? '加载中…' : '刷新'}
+                </button>
+              </div>
+            </>
+          )}
         </aside>
       </main>
     </div>

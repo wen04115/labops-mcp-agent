@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+from app import audit
 from app.security import (
     create_access_token,
     decode_access_token,
@@ -53,6 +54,13 @@ def login(payload: LoginRequest) -> dict:
         row = db.get_user_by_username(connection, payload.username)
 
     if row is None or not row["is_active"]:
+        audit.log_event(
+            action="auth.login_failed",
+            actor_user_id=row["id"] if row is not None else None,
+            actor_username=payload.username,
+            result="failure",
+            details={"reason": "inactive" if row is not None else "unknown_user"},
+        )
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
     try:
@@ -60,11 +68,24 @@ def login(payload: LoginRequest) -> dict:
     except Exception:
         password_ok = False
     if not password_ok:
+        audit.log_event(
+            action="auth.login_failed",
+            actor_user_id=row["id"],
+            actor_username=row["username"],
+            result="failure",
+            details={"reason": "invalid_password"},
+        )
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
+    access_token = create_access_token(row["id"])
+    audit.log_event(
+        action="auth.login_succeeded",
+        actor_user_id=row["id"],
+        details={"username": row["username"]},
+    )
     user = _public_user(dict(row))
     return {
-        "access_token": create_access_token(row["id"]),
+        "access_token": access_token,
         "token_type": "bearer",
         "user": user,
     }

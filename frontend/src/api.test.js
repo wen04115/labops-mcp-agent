@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { fetchCurrentUser, parseSseBlock } from './api.js'
+import { fetchAuditLogs, fetchCurrentUser, parseSseBlock } from './api.js'
 
 test('parses a JSON SSE event', () => {
   const parsed = parseSseBlock(
@@ -36,6 +36,26 @@ test('fetchCurrentUser sends the bearer token', async () => {
     const data = await fetchCurrentUser('test-token')
     assert.equal(data.user.id, 'u1')
     assert.equal(request.options.headers.Authorization, 'Bearer test-token')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('fetchAuditLogs uses the audit endpoint and bearer token', async () => {
+  const originalFetch = globalThis.fetch
+  let request
+  globalThis.fetch = async (url, options) => {
+    request = { url, options }
+    return new Response(JSON.stringify({ scope: 'self', logs: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+  try {
+    const data = await fetchAuditLogs('audit-token')
+    assert.deepEqual(data, { scope: 'self', logs: [] })
+    assert.match(request.url, /\/api\/audit-logs\?limit=50$/)
+    assert.equal(request.options.headers.Authorization, 'Bearer audit-token')
   } finally {
     globalThis.fetch = originalFetch
   }

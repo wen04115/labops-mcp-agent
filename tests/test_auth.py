@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -85,6 +86,19 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["user"]["id"], "u1")
         self.assertNotIn("password_hash", response.text)
+
+    async def test_login_events_are_audited_without_passwords(self):
+        await self.login()
+        await self.login(password="wrong-password")
+        with closing(db.connect()) as connection:
+            logs = db.list_audit_logs(connection, include_all=True, limit=200)
+
+        actions = {item["action"] for item in logs}
+        self.assertIn("auth.login_succeeded", actions)
+        self.assertIn("auth.login_failed", actions)
+        serialized = json.dumps(logs, ensure_ascii=False)
+        self.assertNotIn("LabOps@2026", serialized)
+        self.assertNotIn("wrong-password", serialized)
 
     async def test_chat_requires_bearer_token(self):
         response = await self.request(

@@ -1,4 +1,8 @@
+import os
+import tempfile
 import unittest
+from contextlib import closing
+from pathlib import Path
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -8,6 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.auth import get_current_user
 from app.graph import build_labops_graph
 from app.routes import router
+from mcp_servers import db
 
 TEST_USER = {
     "id": "u1",
@@ -55,6 +60,22 @@ def make_app(responses, tools, current_user=TEST_USER):
 
 
 class RouteTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.old_db_path = os.environ.get("LABOPS_DB_PATH")
+        os.environ["LABOPS_DB_PATH"] = str(Path(cls.tmp.name) / "labops.sqlite")
+        with closing(db.connect()) as connection:
+            db.reset_demo(connection)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.old_db_path is None:
+            os.environ.pop("LABOPS_DB_PATH", None)
+        else:
+            os.environ["LABOPS_DB_PATH"] = cls.old_db_path
+        cls.tmp.cleanup()
+
     async def request(self, app, method, path, **kwargs):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -163,6 +184,68 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             json={"approved": True},
         )
         self.assertEqual(response.status_code, 409)
+
+    async def test_approval_events_are_audited_and_ehs_can_view_all(self):
+        tool = FakeTool(
+            "create_booking",
+            lambda args: '{"ok": true, "booking": {"id": "bk-1"}}',
+            user_args=True,
+        )
+        app = make_app([
+            AIMessage(
+                content="准备预约。",
+                tool_calls=[{
+                    "name": "create_booking",
+                    "args": {
+                        "user_id": "u1",
+                        "equipment_id": "eq-microscope",
+                        "booking_date": "2026-12-20",
+                        "start_time": "12:00",
+                        "purpose": "测试",
+                    },
+                    "id": "call-audit",
+                }],
+            ),
+            AIMessage(content="预约已完成。"),
+        ], [tool])
+        await self.request(app, "POST", "/api/chat", json={
+            "message": "帮我预约",
+            "thread_id": "thread-audit",
+        })
+        logs_response = await self.request(app, "GET", "/api/audit-logs")
+        self.assertEqual(logs_response.status_code, 200)
+        self.assertEqual(logs_response.json()["scope"], "self")
+        self.assertIn(
+            "approval.requested",
+            {item["action"] for item in logs_response.json()["logs"]},
+        )
+
+        await self.request(
+            app,
+            "POST",
+            "/api/chat/thread-audit/resume",
+            json={"approved": True},
+        )
+        logs_response = await self.request(app, "GET", "/api/audit-logs")
+        logs = logs_response.json()["logs"]
+        self.assertIn("approval.approved", {item["action"] for item in logs})
+        self.assertTrue(all(item["actor_user_id"] == "u1" for item in logs))
+
+        ehs_user = {
+            **TEST_USER,
+            "id": "u3",
+            "username": "zhouning",
+            "name": "周宁",
+            "role": "EHS 安全管理员",
+            "department": "安全与合规部",
+        }
+        app.dependency_overrides[get_current_user] = lambda: ehs_user
+        ehs_response = await self.request(app, "GET", "/api/audit-logs")
+        self.assertEqual(ehs_response.json()["scope"], "all")
+        self.assertIn(
+            "approval.approved",
+            {item["action"] for item in ehs_response.json()["logs"]},
+        )
 
     async def test_chat_requires_authentication(self):
         app = make_app([AIMessage(content="未使用")], [], current_user=None)

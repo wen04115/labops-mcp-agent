@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -73,6 +74,24 @@ def init_schema(connection: sqlite3.Connection) -> None:
             FOREIGN KEY (user_id) REFERENCES users(id),
             FOREIGN KEY (equipment_id) REFERENCES equipment(id)
         );
+
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            actor_user_id TEXT,
+            actor_username TEXT,
+            action TEXT NOT NULL,
+            resource_type TEXT,
+            resource_id TEXT,
+            result TEXT NOT NULL DEFAULT 'success',
+            details TEXT,
+            thread_id TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
+            ON audit_logs(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_actor
+            ON audit_logs(actor_user_id);
         """
     )
     _ensure_user_columns(connection)
@@ -108,7 +127,7 @@ def reset_demo(connection: sqlite3.Connection, today: date | None = None) -> Non
     day_after = (today + timedelta(days=2)).isoformat()
     awarded = today.isoformat()
 
-    for table in ("bookings", "certifications", "equipment", "users"):
+    for table in ("audit_logs", "bookings", "certifications", "equipment", "users"):
         connection.execute(f"DELETE FROM {table}")
 
     connection.executemany(
@@ -313,6 +332,96 @@ def get_user_by_username(
     ).fetchone()
 
 
+def record_audit(
+    connection: sqlite3.Connection,
+    actor_user_id: str | None,
+    action: str,
+    *,
+    actor_username: str | None = None,
+    resource_type: str | None = None,
+    resource_id: str | None = None,
+    result: str = "success",
+    details: dict | None = None,
+    thread_id: str | None = None,
+) -> int:
+    """Insert an audit row. The caller owns the transaction/commit."""
+    if actor_username is None and actor_user_id:
+        row = connection.execute(
+            "SELECT username FROM users WHERE id = ?", (actor_user_id,)
+        ).fetchone()
+        actor_username = row["username"] if row else None
+
+    payload = (
+        json.dumps(details, ensure_ascii=False, default=str)
+        if details is not None
+        else None
+    )
+    cursor = connection.execute(
+        "INSERT INTO audit_logs("
+        "created_at, actor_user_id, actor_username, action, resource_type, "
+        "resource_id, result, details, thread_id"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            actor_user_id,
+            actor_username,
+            action,
+            resource_type,
+            resource_id,
+            result,
+            payload,
+            thread_id,
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
+def list_audit_logs(
+    connection: sqlite3.Connection,
+    *,
+    actor_user_id: str | None = None,
+    include_all: bool = False,
+    limit: int = 50,
+    action: str | None = None,
+) -> list[dict]:
+    """Return newest audit rows first, optionally restricted to one actor."""
+    limit = max(1, min(int(limit), 200))
+    conditions = []
+    params: list[object] = []
+    if not include_all:
+        conditions.append("a.actor_user_id = ?")
+        params.append(actor_user_id)
+    if action:
+        conditions.append("a.action = ?")
+        params.append(action)
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    rows = connection.execute(
+        "SELECT a.*, u.name AS actor_name FROM audit_logs a "
+        "LEFT JOIN users u ON u.id = a.actor_user_id"
+        f"{where} ORDER BY a.id DESC LIMIT ?",
+        (*params, limit),
+    ).fetchall()
+
+    logs = []
+    for row in rows:
+        item = dict(row)
+        if item["details"]:
+            try:
+                item["details"] = json.loads(item["details"])
+            except json.JSONDecodeError:
+                pass
+        created_at = item.get("created_at")
+        if created_at:
+            try:
+                item["created_at_display"] = datetime.fromisoformat(created_at).astimezone().strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+            except ValueError:
+                item["created_at_display"] = created_at
+        logs.append(item)
+    return logs
+
+
 def check_eligibility(
     connection: sqlite3.Connection, user_id: str, equipment_id: str
 ) -> dict:
@@ -478,6 +587,21 @@ def create_booking(
             date.today().isoformat(),
         ),
     )
+    record_audit(
+        connection,
+        user_id,
+        "booking.created",
+        resource_type="booking",
+        resource_id=booking_id,
+        details={
+            "equipment_id": equipment_id,
+            "equipment_name": item["name"],
+            "booking_date": booking_date,
+            "start_time": start_time,
+            "end_time": end_time,
+            "purpose": purpose,
+        },
+    )
     connection.commit()
     row = connection.execute(
         "SELECT b.*, e.name AS equipment_name FROM bookings b "
@@ -504,6 +628,20 @@ def cancel_booking(
     connection.execute(
         "UPDATE bookings SET status = 'cancelled' WHERE id = ? AND user_id = ?",
         (booking_id, user_id),
+    )
+    record_audit(
+        connection,
+        user_id,
+        "booking.cancelled",
+        resource_type="booking",
+        resource_id=booking_id,
+        details={
+            "equipment_id": row["equipment_id"],
+            "equipment_name": row["equipment_name"],
+            "booking_date": row["booking_date"],
+            "start_time": row["start_time"],
+            "end_time": row["end_time"],
+        },
     )
     connection.commit()
     row = connection.execute(
@@ -547,6 +685,22 @@ def reschedule_booking(
         "UPDATE bookings SET booking_date = ?, start_time = ?, end_time = ? "
         "WHERE id = ? AND user_id = ? AND status = 'confirmed'",
         (booking_date, start_time, end_time, booking_id, user_id),
+    )
+    record_audit(
+        connection,
+        user_id,
+        "booking.rescheduled",
+        resource_type="booking",
+        resource_id=booking_id,
+        details={
+            "equipment_id": row["equipment_id"],
+            "old_date": row["booking_date"],
+            "old_start_time": row["start_time"],
+            "old_end_time": row["end_time"],
+            "new_date": booking_date,
+            "new_start_time": start_time,
+            "new_end_time": end_time,
+        },
     )
     connection.commit()
     updated = connection.execute(

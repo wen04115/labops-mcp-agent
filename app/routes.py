@@ -4,12 +4,13 @@ import json
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
+from app import audit
 from app.auth import get_current_user
 
 router = APIRouter(prefix="/api")
@@ -69,7 +70,47 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-async def _stream_graph(graph, config: dict, graph_input, thread_id: str):
+def _log_approval_requested(
+    user_id: str, thread_id: str, approval: dict | None
+) -> None:
+    if approval is None:
+        return
+    audit.log_event(
+        action="approval.requested",
+        actor_user_id=user_id,
+        resource_type="approval",
+        resource_id=thread_id,
+        details={
+            "tool_calls": approval.get("tool_calls", []),
+            "message": approval.get("message", ""),
+        },
+        thread_id=thread_id,
+    )
+
+
+def _log_approval_decision(
+    user_id: str, thread_id: str, approved: bool, approval: dict | None
+) -> None:
+    audit.log_event(
+        action="approval.approved" if approved else "approval.rejected",
+        actor_user_id=user_id,
+        resource_type="approval",
+        resource_id=thread_id,
+        details={
+            "approved": approved,
+            "tool_calls": (approval or {}).get("tool_calls", []),
+        },
+        thread_id=thread_id,
+    )
+
+
+async def _stream_graph(
+    graph,
+    config: dict,
+    graph_input,
+    thread_id: str,
+    actor_user_id: str | None = None,
+):
     yield _sse("start", {"thread_id": thread_id, "status": "streaming"})
     try:
         async for update in graph.astream(
@@ -79,6 +120,8 @@ async def _stream_graph(graph, config: dict, graph_input, thread_id: str):
         ):
             if "__interrupt__" in update:
                 for item in update["__interrupt__"]:
+                    if actor_user_id:
+                        _log_approval_requested(actor_user_id, thread_id, item.value)
                     yield _sse("approval_required", item.value)
                 continue
             for node, values in update.items():
@@ -154,7 +197,10 @@ async def chat(
             status_code=502,
             detail="Agent 执行失败，请检查模型或 MCP 服务日志",
         ) from exc
-    return await _snapshot_response(graph, config, thread_id)
+    snapshot = await _snapshot_response(graph, config, thread_id)
+    if snapshot["status"] == "awaiting_approval":
+        _log_approval_requested(user_id, thread_id, snapshot["approval"])
+    return snapshot
 
 
 @router.post("/chat/{thread_id}/resume")
@@ -170,9 +216,13 @@ async def resume(
     existing_user = (state.values or {}).get("user_id")
     if existing_user and existing_user != current_user["id"]:
         raise HTTPException(status_code=403, detail="无权访问该会话")
-    if not getattr(state, "interrupts", ()):
+    interrupts = getattr(state, "interrupts", ())
+    if not interrupts:
         raise HTTPException(status_code=409, detail="当前会话没有待审批操作")
 
+    _log_approval_decision(
+        current_user["id"], thread_id, payload.approved, interrupts[0].value
+    )
     try:
         await graph.ainvoke(Command(resume=payload.approved), config)
     except Exception as exc:
@@ -180,7 +230,10 @@ async def resume(
             status_code=502,
             detail="审批恢复失败，请检查模型或 MCP 服务日志",
         ) from exc
-    return await _snapshot_response(graph, config, thread_id)
+    snapshot = await _snapshot_response(graph, config, thread_id)
+    if snapshot["status"] == "awaiting_approval":
+        _log_approval_requested(current_user["id"], thread_id, snapshot["approval"])
+    return snapshot
 
 
 STREAM_HEADERS = {
@@ -215,10 +268,32 @@ async def chat_stream(
         "user_id": user_id,
     }
     return StreamingResponse(
-        _stream_graph(graph, config, graph_input, thread_id),
+        _stream_graph(
+            graph,
+            config,
+            graph_input,
+            thread_id,
+            actor_user_id=user_id,
+        ),
         media_type="text/event-stream",
         headers=STREAM_HEADERS,
     )
+
+
+@router.get("/audit-logs")
+def audit_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    include_all = current_user["role"] == "EHS 安全管理员"
+    return {
+        "scope": "all" if include_all else "self",
+        "logs": audit.read_logs(
+            actor_user_id=current_user["id"],
+            include_all=include_all,
+            limit=limit,
+        ),
+    }
 
 
 @router.post("/chat/{thread_id}/resume/stream")
@@ -234,11 +309,21 @@ async def resume_stream(
     existing_user = (state.values or {}).get("user_id")
     if existing_user and existing_user != current_user["id"]:
         raise HTTPException(status_code=403, detail="无权访问该会话")
-    if not getattr(state, "interrupts", ()):
+    interrupts = getattr(state, "interrupts", ())
+    if not interrupts:
         raise HTTPException(status_code=409, detail="当前会话没有待审批操作")
 
+    _log_approval_decision(
+        current_user["id"], thread_id, payload.approved, interrupts[0].value
+    )
     return StreamingResponse(
-        _stream_graph(graph, config, Command(resume=payload.approved), thread_id),
+        _stream_graph(
+            graph,
+            config,
+            Command(resume=payload.approved),
+            thread_id,
+            actor_user_id=current_user["id"],
+        ),
         media_type="text/event-stream",
         headers=STREAM_HEADERS,
     )

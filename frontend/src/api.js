@@ -92,6 +92,17 @@ export async function fetchCurrentUser(token, signal) {
   return response.json()
 }
 
+export async function fetchAuditLogs(token, { limit = 50, signal } = {}) {
+  const response = await fetch(`${API_BASE}/api/audit-logs?limit=${limit}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  })
+  if (!response.ok) {
+    throw await errorFromResponse(response)
+  }
+  return response.json()
+}
+
 export async function streamChat(path, payload, onEvent, { token, signal } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   if (token) {

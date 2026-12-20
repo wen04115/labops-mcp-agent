@@ -146,6 +146,48 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(moved["booking"]["start_time"], "08:00")
         self.assertEqual(moved["booking"]["booking_date"], (date.today() + timedelta(days=2)).isoformat())
 
+    def test_write_operations_are_audited(self):
+        booking = db.create_booking(
+            self.connection,
+            "u1",
+            "eq-microscope",
+            self.tomorrow(),
+            "12:00",
+            "审计测试",
+        )["booking"]
+        db.cancel_booking(self.connection, "u1", booking["id"])
+
+        logs = db.list_audit_logs(
+            self.connection, actor_user_id="u1", limit=20
+        )
+        actions = [item["action"] for item in logs]
+        self.assertIn("booking.created", actions)
+        self.assertIn("booking.cancelled", actions)
+        created = next(item for item in logs if item["action"] == "booking.created")
+        self.assertEqual(created["actor_user_id"], "u1")
+        self.assertEqual(created["actor_username"], "linxiao")
+        self.assertEqual(created["details"]["equipment_id"], "eq-microscope")
+
+        second = db.create_booking(
+            self.connection,
+            "u1",
+            "eq-microscope",
+            self.tomorrow(),
+            "14:00",
+            "改期审计",
+        )["booking"]
+        db.reschedule_booking(
+            self.connection,
+            "u1",
+            second["id"],
+            (date.today() + timedelta(days=2)).isoformat(),
+            "08:00",
+        )
+        logs = db.list_audit_logs(
+            self.connection, actor_user_id="u1", limit=20
+        )
+        self.assertIn("booking.rescheduled", [item["action"] for item in logs])
+
 
 if __name__ == "__main__":
     unittest.main()

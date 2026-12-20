@@ -764,12 +764,148 @@ textarea:focus-visible {
   font-weight: 700;
 }
 
+.aside-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 0 16px 12px;
+}
+
+.aside-tab {
+  flex: 1;
+  border: 1px solid #dfe6f1;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 7px 10px;
+  color: #657084;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.aside-tab:not(:disabled):hover {
+  border-color: #9db9e8;
+  background: #f2f7ff;
+}
+
+.aside-tab-active {
+  border-color: #bfdbfe;
+  background: #eef4ff;
+  color: #1d4ed8;
+}
+
 .trace-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 14px 16px;
   background: #f9fbfe;
+}
+
+.audit-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.audit-empty {
+  border: 1px dashed #cfd9e8;
+  border-radius: 10px;
+  padding: 16px;
+  color: #7f8ba0;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.audit-item {
+  border: 1px solid #dfe6f1;
+  border-left: 3px solid #8aa1c0;
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 10px 11px;
+}
+
+.audit-info {
+  border-left-color: #2563eb;
+}
+
+.audit-success {
+  border-left-color: #059669;
+}
+
+.audit-warning {
+  border-left-color: #d97706;
+}
+
+.audit-danger {
+  border-left-color: #dc2626;
+}
+
+.audit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.audit-action {
+  color: #2b3a52;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.audit-result {
+  flex: none;
+  border-radius: 999px;
+  background: #ecfdf5;
+  padding: 2px 7px;
+  color: #047857;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.audit-result-failed {
+  background: #fff1f2;
+  color: #be123c;
+}
+
+.audit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  color: #64748b;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.audit-time {
+  margin-top: 4px;
+  color: #96a2b3;
+  font-family: Consolas, monospace;
+  font-size: 10px;
+}
+
+.audit-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.audit-thread {
+  margin-top: 5px;
+  color: #96a2b3;
+  font-family: Consolas, monospace;
+  font-size: 10px;
+}
+
+.audit-foot {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.audit-refresh {
+  padding: 5px 10px;
+  font-size: 11px;
 }
 
 .trace-empty {
